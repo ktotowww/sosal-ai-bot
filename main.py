@@ -6,12 +6,11 @@ import threading
 import logging
 from PIL import Image
 import telebot
-from telebot import apihelper
 from telebot.types import InlineQueryResultArticle, InputTextMessageContent
 
 from config import TELEGRAM_TOKEN
 from database import init_db, is_flooding, check_and_increment_daily_limit, get_user_config
-from handlers import register_handlers, send_answer_guest_query
+from handlers import answer_text_reply, register_handlers, send_answer_guest_query
 from server import run_dummy_server
 from ai_engine import ask_text_ai
 from images import parse_pic_command, build_pollinations_url, is_pic_command
@@ -27,15 +26,11 @@ logger = logging.getLogger("main")
 if not TELEGRAM_TOKEN:
     raise ValueError("ОШИБКА: TELEGRAM_TOKEN не найден в переменных окружения!")
 
-apihelper.ENABLE_MIDDLEWARE = True
-
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 
-@bot.middleware_handler(update_types=['guest_message'])
-def handle_raw_guest_update(bot_instance, message_or_update):
+@bot.guest_message_handler(pass_bot=True)
+def handle_guest_message(msg, bot):
     try:
-        msg = getattr(message_or_update, 'guest_message', message_or_update)
-
         guest_query_id = getattr(msg, 'guest_query_id', None)
         user_text = getattr(msg, 'text', '') or getattr(msg, 'caption', '') or ''
         from_user = getattr(msg, 'from_user', None)
@@ -47,34 +42,34 @@ def handle_raw_guest_update(bot_instance, message_or_update):
             return
 
         if is_flooding(user_id):
-            send_answer_guest_query(bot_instance, guest_query_id, "⚠️ ЗАТКНИСЬ! Кулдаун — 8 секунд!")
+            send_answer_guest_query(bot, guest_query_id, "⚠️ ЗАТКНИСЬ! Кулдаун — 8 секунд!")
             return
 
         allowed, left = check_and_increment_daily_limit(user_id)
         if not allowed:
-            send_answer_guest_query(bot_instance, guest_query_id, "❌ ЛИМИТ ИСЧЕРПАН! Приходи завтра.")
+            send_answer_guest_query(bot, guest_query_id, "❌ ЛИМИТ ИСЧЕРПАН! Приходи завтра.")
             return
 
         photo = getattr(msg, 'photo', None)
         if photo:
             photo_item = photo[-1] if isinstance(photo, list) else photo
-            file_info = bot_instance.get_file(photo_item.file_id)
-            downloaded_file = bot_instance.download_file(file_info.file_path)
+            file_info = bot.get_file(photo_item.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
             image_base64 = base64.b64encode(downloaded_file).decode('utf-8')
             prompt_text = user_text if user_text else "Что на фото?"
             reply = ask_text_ai(username, prompt_text, user_id, media_base64=image_base64, guest=True)
-            send_answer_guest_query(bot_instance, guest_query_id, reply)
+            send_answer_guest_query(bot, guest_query_id, reply)
             return
 
         sticker = getattr(msg, 'sticker', None)
         if sticker:
             if getattr(sticker, 'is_animated', False):
                 emoji = getattr(sticker, 'emoji', "🤔") or "🤔"
-                send_answer_guest_query(bot_instance, guest_query_id, f"⚠️ Это векторный стикер (.tgs). Я вижу только его эмодзи: {emoji}")
+                send_answer_guest_query(bot, guest_query_id, f"⚠️ Это векторный стикер (.tgs). Я вижу только его эмодзи: {emoji}")
                 return
 
-            file_info = bot_instance.get_file(sticker.file_id)
-            downloaded_file = bot_instance.download_file(file_info.file_path)
+            file_info = bot.get_file(sticker.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
             image = Image.open(io.BytesIO(downloaded_file)).convert("RGB")
             buffer = io.BytesIO()
             image.save(buffer, format="JPEG")
@@ -83,37 +78,42 @@ def handle_raw_guest_update(bot_instance, message_or_update):
             sticker_emoji = getattr(sticker, 'emoji', "") or ""
             prompt_text = user_text or f"Опиши и оцени этот стикер (прикрепленный эмодзи: '{sticker_emoji}'). Прокомментируй его в своём стиле."
             reply = ask_text_ai(username, prompt_text, user_id, media_base64=image_base64, mime_type="image/jpeg", guest=True)
-            send_answer_guest_query(bot_instance, guest_query_id, reply)
+            send_answer_guest_query(bot, guest_query_id, reply)
             return
 
         video = getattr(msg, 'video', None) or getattr(msg, 'animation', None)
         if video:
-            file_info = bot_instance.get_file(video.file_id)
-            downloaded_file = bot_instance.download_file(file_info.file_path)
+            file_info = bot.get_file(video.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
             mime_type = getattr(video, 'mime_type', None) or "video/mp4"
             image_base64 = base64.b64encode(downloaded_file).decode('utf-8')
             prompt_text = user_text if user_text else "Что происходит на этом видео?"
             reply = ask_text_ai(username, prompt_text, user_id, media_base64=image_base64, mime_type=mime_type, guest=True)
-            send_answer_guest_query(bot_instance, guest_query_id, reply)
+            send_answer_guest_query(bot, guest_query_id, reply)
             return
 
         voice = getattr(msg, 'voice', None)
         if voice:
-            file_info = bot_instance.get_file(voice.file_id)
-            downloaded_file = bot_instance.download_file(file_info.file_path)
+            file_info = bot.get_file(voice.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
             mime_type = getattr(voice, 'mime_type', None) or "audio/ogg"
             audio_base64 = base64.b64encode(downloaded_file).decode('utf-8')
             prompt_text = "Распознай и расшифруй речь из голосового сообщения и ответь по сути сказанного."
             reply = ask_text_ai(username, prompt_text, user_id, media_base64=audio_base64, mime_type=mime_type, guest=True)
-            send_answer_guest_query(bot_instance, guest_query_id, reply)
+            send_answer_guest_query(bot, guest_query_id, reply)
             return
 
         command_text = user_text.strip()
+        if msg.reply_to_message and msg.text and not command_text.startswith("/"):
+            reply = answer_text_reply(msg, username, user_id, guest=True)
+            send_answer_guest_query(bot, guest_query_id, reply)
+            return
+
         if is_pic_command(command_text):
             model_override, raw_prompt = parse_pic_command(command_text)
             if not raw_prompt:
                 send_answer_guest_query(
-                    bot_instance,
+                    bot,
                     guest_query_id,
                     "Напиши промт: /pic [flux|zimage] сишник плачет над сегфолтом",
                 )
@@ -132,10 +132,10 @@ def handle_raw_guest_update(bot_instance, message_or_update):
                         parse_mode="Markdown",
                     ),
                 )
-                bot_instance.answer_guest_query(guest_query_id, result)
+                bot.answer_guest_query(guest_query_id, result)
             except Exception as e:
                 logger.error(f"Ошибка guest /pic: {e}")
-                send_answer_guest_query(bot_instance, guest_query_id, "Графический чип упал в сегфолт.")
+                send_answer_guest_query(bot, guest_query_id, "Графический чип упал в сегфолт.")
             return
 
         if user_text.startswith("/gitv") or ("github.com/" in user_text.lower() and "сравни" not in user_text.lower()):
@@ -156,7 +156,7 @@ def handle_raw_guest_update(bot_instance, message_or_update):
             if repo_url:
                 zip_file, error_msg = fetch_github_repo(repo_url)
                 if error_msg:
-                    send_answer_guest_query(bot_instance, guest_query_id, error_msg)
+                    send_answer_guest_query(bot, guest_query_id, error_msg)
                     return
                 
                 tree_str, code_str = process_repo_zip(zip_file)
@@ -165,18 +165,18 @@ def handle_raw_guest_update(bot_instance, message_or_update):
                     f"СТРУКТУРА:\n```\n{tree_str}\n```\n\nСОДЕРЖИМОЕ:\n{code_str}"
                 )
                 reply = ask_text_ai(username, full_ai_prompt, user_id, guest=True)
-                send_answer_guest_query(bot_instance, guest_query_id, reply)
+                send_answer_guest_query(bot, guest_query_id, reply)
                 return
 
         if "сравни" in user_text.lower():
             compare_res = compare_github_targets(user_text, username, user_id, guest=True)
             if compare_res:
-                send_answer_guest_query(bot_instance, guest_query_id, compare_res)
+                send_answer_guest_query(bot, guest_query_id, compare_res)
                 return
 
         if user_text:
             reply = ask_text_ai(username, user_text, user_id, guest=True)
-            send_answer_guest_query(bot_instance, guest_query_id, reply)
+            send_answer_guest_query(bot, guest_query_id, reply)
 
     except Exception as e:
         logger.error(f"Ошибка обработки guest_message: {e}")

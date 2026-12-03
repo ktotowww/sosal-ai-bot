@@ -4,7 +4,10 @@ import logging
 import threading
 import time
 import base64
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+import re
+from telebot.types import (
+    InlineKeyboardMarkup, InlineKeyboardButton, InlineQueryResultArticle, InputTextMessageContent,
+)
 from telebot.apihelper import ApiTelegramException
 from config import ADMIN_ID
 from database import (
@@ -24,12 +27,38 @@ BOT_ID = None
 
 BOT_CALLS = ["сосал ии", "sosal ai"]
 
-from telebot.types import InlineQueryResultArticle, InputTextMessageContent
+
+def _calls_bot(text, *, allow_bare_username=False):
+    if any(call in text.lower() for call in BOT_CALLS):
+        return True
+    if not BOT_USERNAME:
+        return False
+    prefix = "@?" if allow_bare_username else "@"
+    pattern = rf"(?<![\w@]){prefix}{re.escape(BOT_USERNAME)}(?!\w)"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def answer_text_reply(message, username, user_id, *, guest=False):
+    original = message.reply_to_message
+    quote = original.text or original.caption
+    if not quote or not quote.strip():
+        return "В исходном сообщении нет текста или подписи."
+
+    sender = original.sender_chat or original.from_user
+    handle = getattr(sender, "username", None)
+    author = getattr(sender, "title", None) or getattr(sender, "first_name", None)
+    if handle:
+        author = f"@{handle}"
+    if author:
+        quote = f"{author}: {quote}"
+
+    return ask_text_ai(username, message.text, user_id, guest=guest, reply_context=quote)
+
 
 def send_answer_guest_query(bot_instance, guest_query_id, text, title="Sosal AI Response"):
     try:
         result = InlineQueryResultArticle(
-            id=f"guest_{guest_query_id}_{int(time.time()*1000)}",
+            id=f"guest_{int(time.time()*1000)}",
             title=title,
             input_message_content=InputTextMessageContent(
                 message_text=text,
@@ -107,9 +136,7 @@ def register_handlers(bot):
             if BOT_USERNAME and message.reply_to_message.from_user.username == BOT_USERNAME:
                 return True
 
-        if BOT_USERNAME and f"@{BOT_USERNAME.lower()}" in text_lower:
-            return True
-        if any(call in text_lower for call in BOT_CALLS):
+        if _calls_bot(text_to_check, allow_bare_username=bool(message.reply_to_message)):
             return True
 
         triggers = ["c++", "си плюс плюс", "си++", "zinux", "зинкус", "ассемблер", "с", "pros", "sosaltix", "сосалтикс"]
@@ -540,6 +567,10 @@ def register_handlers(bot):
         if is_flooding(user_id): return
         allowed, left = check_and_increment_daily_limit(user_id)
         if not allowed: return
+
+        if message.reply_to_message and _calls_bot(message.text, allow_bare_username=True):
+            bot.reply_to(message, answer_text_reply(message, username, user_id))
+            return
 
         if "сравни" in message.text.lower():
             compare_res = compare_github_targets(message.text, username, user_id)
